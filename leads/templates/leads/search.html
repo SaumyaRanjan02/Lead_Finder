@@ -1,0 +1,49 @@
+{% extends "leads/base.html" %}
+
+{% block title %}Find leads · Lead Finder{% endblock %}
+
+{% block content %}
+  <h1>Find leads</h1>
+
+  <form method="post" id="search-form">
+    {% csrf_token %}
+    {% if form.non_field_errors %}<p class="error">{{ form.non_field_errors|join:" " }}</p>{% endif %}
+    {% for field in form %}
+      <p>
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% for error in field.errors %}<br><span class="error">{{ error }}</span>{% endfor %}
+      </p>
+    {% endfor %}
+    <button type="submit" id="find-button">Find leads</button>
+  </form>
+
+  {% if recent_searches %}
+    <h2>Recent searches</h2>
+    <table>
+      <tr><th>Product</th><th>City</th><th>Status</th><th>Leads</th><th>Date</th></tr>
+      {% for s in recent_searches %}
+        <tr>
+          <td>
+            {% if s.status == "done" %}<a href="{% url 'search_results' s.pk %}">{{ s.product }}</a>
+            {% else %}<a href="{% url 'search_progress' s.pk %}">{{ s.product }}</a>{% endif %}
+          </td>
+          <td>{{ s.city }}</td>
+          <td>{{ s.get_status_display }}</td>
+          <td>{{ s.result_count }}</td>
+          <td class="muted">{{ s.created_at|date:"d M Y, H:i" }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+  {% endif %}
+
+  <script>
+    // Disable the button after one click so a search is never started twice.
+    document.getElementById('search-form').addEventListener('submit', function (event) {
+      var button = document.getElementById('find-button');
+      if (button.disabled) { event.preventDefault(); return; }
+      button.disabled = true;
+      button.textContent = 'Searching...';
+    });
+  </script>
+{% endblock %}

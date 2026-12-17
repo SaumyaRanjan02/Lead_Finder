@@ -1,0 +1,31 @@
+{% extends "leads/base.html" %}
+
+{% block title %}Results · Lead Finder{% endblock %}
+
+{% block content %}
+  <h1>{{ search.product }} in {{ search.city }}</h1>
+  <p>{{ leads|length }} lead{{ leads|length|pluralize }} found. <a href="{% url 'home' %}">New search</a></p>
+
+  {% if leads %}
+    <table>
+      <tr><th>Name</th><th>Category</th><th>Phone</th><th>Website</th><th>Address</th><th>Rating</th><th>Status</th></tr>
+      {% for lead in leads %}
+        <tr>
+          <td>
+            {% if lead.maps_url %}<a href="{{ lead.maps_url }}" target="_blank" rel="noopener">{{ lead.name|default:"(no name)" }}</a>
+            {% else %}{{ lead.name|default:"(no name)" }}{% endif %}
+            {% if lead.permanently_closed %}<br><span class="closed">Permanently closed</span>{% endif %}
+          </td>
+          <td>{{ lead.category }}</td>
+          <td>{{ lead.phone }}</td>
+          <td>{% if lead.website %}<a href="{{ lead.website }}" target="_blank" rel="noopener">Website</a>{% endif %}</td>
+          <td>{{ lead.address }}</td>
+          <td>{{ lead.rating|default_if_none:"" }}</td>
+          <td>{{ lead.get_status_display }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+  {% else %}
+    <p class="muted">No leads to show for this search.</p>
+  {% endif %}
+{% endblock %}

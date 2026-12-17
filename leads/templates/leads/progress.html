@@ -1,0 +1,52 @@
+{% extends "leads/base.html" %}
+
+{% block title %}Searching... · Lead Finder{% endblock %}
+
+{% block content %}
+  <h1>{{ search.product }} in {{ search.city }}</h1>
+
+  <div id="searching" {% if search.status == "failed" %}hidden{% endif %}>
+    <p><strong>Searching...</strong> This usually takes 1 to 3 minutes. You can leave this page open.</p>
+    <p class="muted">Checking again every 5 seconds.</p>
+  </div>
+
+  <div id="failed" {% if search.status != "failed" %}hidden{% endif %}>
+    <p class="error"><strong>The search failed.</strong></p>
+    <p class="error" id="error-text">{{ search.error_message }}</p>
+    <p><a href="{% url 'home' %}">Back to search</a></p>
+  </div>
+
+  <noscript><p>JavaScript is off. <a href="">Reload this page</a> to check the status.</p></noscript>
+
+  {% if search.status != "failed" %}
+  <script>
+    var statusUrl = "{% url 'search_status' search.pk %}";
+
+    function showError(message) {
+      document.getElementById('searching').hidden = true;
+      document.getElementById('failed').hidden = false;
+      document.getElementById('error-text').textContent = message;
+    }
+
+    function check() {
+      fetch(statusUrl, { headers: { 'Accept': 'application/json' } })
+        .then(function (response) {
+          if (response.redirected) { window.location.reload(); throw new Error('logged out'); }
+          return response.json();
+        })
+        .then(function (data) {
+          if (data.status === 'done') {
+            window.location.href = data.results_url;
+          } else if (data.status === 'failed') {
+            showError(data.error || 'Unknown error.');
+          } else {
+            setTimeout(check, 5000);
+          }
+        })
+        .catch(function () { setTimeout(check, 5000); });
+    }
+
+    check();
+  </script>
+  {% endif %}
+{% endblock %}

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Lead Finder{% endblock %}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 0 auto; padding: 1rem 1.5rem; color: #222; }
+    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; padding-bottom: .75rem; margin-bottom: 1.5rem; }
+    header a { color: inherit; text-decoration: none; font-weight: 600; }
+    .badge { background: #fff3cd; border: 1px solid #e0c36a; padding: .15rem .5rem; border-radius: 4px; font-size: .85rem; }
+    button { cursor: pointer; padding: .4rem .9rem; }
+    form p { margin: .6rem 0; }
+    .error { color: #b00020; }
+    .test-banner { background: #ffd83d; color: #3a2e00; font-weight: 700; text-align: center; padding: .6rem; border-radius: 6px; margin-bottom: 1rem; }
+    label { display: block; font-weight: 600; margin-bottom: .2rem; }
+    input[type=text] { width: 100%; max-width: 420px; padding: .45rem; font-size: 1rem; box-sizing: border-box; }
+    button[disabled] { opacity: .6; cursor: wait; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
+    th { background: #f6f6f6; }
+    .muted { color: #777; }
+    .closed { color: #b00020; font-size: .8rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="{% url 'home' %}">Lead Finder</a>
+    {% if user.is_authenticated %}
+      <form method="post" action="{% url 'logout' %}">
+        {% csrf_token %}
+        <span>{{ user.username }}</span>
+        <button type="submit">Log out</button>
+      </form>
+    {% endif %}
+  </header>
+  {% if test_mode %}
+    <div class="test-banner">TEST MODE: fake data only. Apify is not called and no credits are used.</div>
+  {% endif %}
+  {% block content %}{% endblock %}
+</body>
+</html>
