@@ -61,6 +61,7 @@ class LoggedInTestCase(TestCase):
 
 
 @override_settings(TEST_MODE=True)
+@override_settings(RESULTS_PER_SEARCH=50)
 class TestModeTests(LoggedInTestCase):
     @mock.patch('leads.services.ApifyClient')
     def test_search_creates_12_fake_leads_without_calling_apify(self, apify):
@@ -108,6 +109,7 @@ def fake_apify(run_status='SUCCEEDED', items=()):
 
 
 @override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token')
+@override_settings(RESULTS_PER_SEARCH=50)
 class RealModeTests(LoggedInTestCase):
     def start(self, client):
         with mock.patch('leads.services.ApifyClient', return_value=client):
@@ -212,6 +214,7 @@ def add_usage(results=0, reserved=0, is_test=False, **fields):
 
 
 @override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token')
+@override_settings(RESULTS_PER_SEARCH=50)
 class MonthlyLimitTests(LoggedInTestCase):
     def search(self, client, product='dentist', city='Pune'):
         with mock.patch('leads.services.ApifyClient', return_value=client):
@@ -314,6 +317,7 @@ class MonthlyLimitTests(LoggedInTestCase):
 
 
 @override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token')
+@override_settings(RESULTS_PER_SEARCH=50)
 class RepeatSearchTests(LoggedInTestCase):
     def search(self, product='Peanut Butter', city='Ahmedabad'):
         self.apify = fake_apify()
@@ -477,6 +481,7 @@ class SafeLinkTests(LoggedInTestCase):
 
 
 @override_settings(TEST_MODE=False, APIFY_TOKEN=SECRET_TOKEN)
+@override_settings(RESULTS_PER_SEARCH=50)
 class ErrorMessageTests(LoggedInTestCase):
     def start_with(self, error):
         client = fake_apify()
