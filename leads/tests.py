@@ -5,11 +5,15 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
 
+import impit
+from apify_client.errors import ApifyApiError
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import Client, TestCase, override_settings
+from django.urls import URLPattern, get_resolver
 from django.utils import timezone
 
-from . import services, usage
+from . import safety, services, usage
 from .models import Lead, Search
 
 
@@ -98,7 +102,7 @@ def fake_apify(run_status='SUCCEEDED', items=()):
     client.actor.return_value.start.return_value = SimpleNamespace(
         id='RUN1', status='READY', default_dataset_id='DS1')
     client.run.return_value.get.return_value = SimpleNamespace(
-        id='RUN1', status=run_status, default_dataset_id='DS1')
+        id='RUN1', status=run_status, default_dataset_id='DS1', status_message=None)
     client.dataset.return_value.list_items.return_value = SimpleNamespace(items=list(items))
     return client
 
@@ -295,7 +299,7 @@ class MonthlyLimitTests(LoggedInTestCase):
 
     def test_run_that_cannot_start_releases_the_reservation(self):
         client = fake_apify()
-        client.actor.return_value.start.side_effect = RuntimeError('no network')
+        client.actor.return_value.start.side_effect = impit.ConnectError('no network')
         with self.assertLogs('leads.services', 'ERROR'):
             self.search(client)
         self.assertEqual(Search.objects.get().status, 'failed')
@@ -441,3 +445,114 @@ class LeadTableTests(LoggedInTestCase):
         self.assertEqual(response.status_code, 302)
         self.alpha.refresh_from_db()
         self.assertEqual(self.alpha.status, 'new')
+
+
+SECRET_TOKEN = 'apify_api_TESTONLYnotarealtoken'
+
+
+def api_error(status, kind='some-error', message='raw detail'):
+    response = SimpleNamespace(
+        status_code=status, text='',
+        json=lambda: {'error': {'type': kind, 'message': message}})
+    return ApifyApiError(response, 1)
+
+
+class SafeLinkTests(LoggedInTestCase):
+    def test_only_http_and_https(self):
+        for good in ['http://a.example', 'HTTPS://a.example/x?y=1']:
+            self.assertEqual(safety.web_url(good), good)
+        for bad in ['javascript:alert(1)', 'JavaScript://a.example/%0aalert(1)', 'data:text/html,x',
+                    '  javascript:alert(1)', 'java\tscript:alert(1)', 'ftp://a.example',
+                    '//a.example', 'www.a.example', 'http://[bad', '', None]:
+            self.assertEqual(safety.web_url(bad), '', bad)
+
+    def test_unsafe_link_is_not_saved_shown_or_exported(self):
+        bad = 'javascript:alert(1)'
+        self.assertEqual(services.map_item(apify_item(website=bad, url=bad))['website'], '')
+        search = add_usage(results=1, is_test=True)
+        search.leads.add(Lead.objects.create(place_id='x', name='Old', website=bad, maps_url=bad))
+        with self.settings(TEST_MODE=True):
+            for path in ['results', 'export']:
+                self.assertNotContains(self.client.get(f'/search/{search.pk}/{path}/'), 'javascript:alert')
+
+
+@override_settings(TEST_MODE=False, APIFY_TOKEN=SECRET_TOKEN)
+class ErrorMessageTests(LoggedInTestCase):
+    def start_with(self, error):
+        client = fake_apify()
+        client.actor.return_value.start.side_effect = error
+        with mock.patch('leads.services.ApifyClient', return_value=client) as apify:
+            with self.assertLogs('leads.services', 'ERROR') as logs:
+                response = self.client.post('/', {'product': 'dentist', 'city': 'Pune'}, follow=True)
+        apify.assert_called_once_with(SECRET_TOKEN, max_retries=0)
+        self.assertNotIn(SECRET_TOKEN, response.content.decode() + ' '.join(logs.output))
+        return response, Search.objects.get()
+
+    def test_start_errors_are_explained_and_cost_nothing(self):
+        cases = [
+            (api_error(401), 'rejected your token'),
+            (api_error(402, 'not-enough-usage-to-run-paid-actor'), 'used up'),
+            (api_error(403, 'platform-feature-disabled', 'Monthly usage hard limit exceeded'), 'used up'),
+            (api_error(403), 'refused the request'),
+            (impit.ConnectError(SECRET_TOKEN), 'internet connection'),
+        ]
+        for error, expected in cases:
+            Search.objects.all().delete()
+            response, search = self.start_with(error)
+            self.assertContains(response, expected)
+            self.assertEqual(usage.used_this_month(False), 0, expected)
+
+    def test_start_that_may_have_reached_apify_is_still_counted(self):
+        for error in [impit.ReadTimeout('slow'), api_error(500)]:
+            Search.objects.all().delete()
+            response, search = self.start_with(error)
+            self.assertContains(response, 'may still have started')
+            self.assertEqual(usage.used_this_month(False), 50)
+
+    def test_problem_while_checking_is_shown_and_search_keeps_going(self):
+        search = add_usage(reserved=50, status='running')
+        for error, expected in [(impit.ConnectError('x'), 'internet'), (api_error(401), 'token')]:
+            client = fake_apify()
+            client.run.return_value.get.side_effect = error
+            with mock.patch('leads.services.ApifyClient', return_value=client):
+                with self.assertLogs('leads.services', 'WARNING'):
+                    data = self.client.get(f'/search/{search.pk}/status/').json()
+            self.assertEqual(data['status'], 'running')
+            self.assertIn(expected, data['warning'])
+
+    def test_no_results_message(self):
+        search = add_usage()
+        response = self.client.get(f'/search/{search.pk}/results/')
+        self.assertContains(response, 'No businesses were found')
+
+    def test_run_input_is_always_between_1_and_50(self):
+        for asked, sent in [(0, 1), (20, 20), (50, 50), (5000, 50)]:
+            run_input = services.build_run_input('a', 'b', asked)
+            self.assertEqual(run_input['maxCrawledPlacesPerSearch'], sent)
+
+
+class AccessTests(TestCase):
+    def test_every_page_except_login_needs_a_login(self):
+        paths = [str(p.pattern).replace('<int:pk>', '1')
+                 for p in get_resolver().url_patterns if isinstance(p, URLPattern)]
+        self.assertGreater(len(paths), 6)
+        for path in paths + ['admin/']:
+            if path == 'login/':
+                continue
+            response = self.client.get('/' + path)
+            # Logout only accepts POST, so a GET is refused outright.
+            self.assertIn(response.status_code, [302, 405], path)
+            if response.status_code == 302:
+                self.assertIn('/login/', response['Location'], path)
+
+    def test_every_post_is_protected_against_forgery(self):
+        User.objects.create_user('tester', password='pass12345!')
+        client = Client(enforce_csrf_checks=True)
+        client.login(username='tester', password='pass12345!')
+        for path in ['/', '/login/', '/logout/', '/lead/1/status/', '/admin/login/']:
+            self.assertEqual(client.post(path).status_code, 403, path)
+
+    def test_every_post_form_has_a_csrf_token(self):
+        for template in (settings.BASE_DIR / 'leads' / 'templates').rglob('*.html'):
+            html = template.read_text()
+            self.assertEqual(html.count('method="post"'), html.count('{% csrf_token %}'), template.name)

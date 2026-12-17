@@ -14,6 +14,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
+from . import safety, usage
 from .models import Lead, Search
 
 logger = logging.getLogger(__name__)
@@ -31,12 +32,14 @@ STUCK_PENDING = timedelta(minutes=5)
 FINISHED = {Search.Status.DONE, Search.Status.FAILED}
 
 
-def _client():
-    return ApifyClient(settings.APIFY_TOKEN)
+def _client(**options):
+    return ApifyClient(settings.APIFY_TOKEN, **options)
 
 
 def build_run_input(product, city, max_places):
     """The exact input sent to the Actor. No other options on purpose (extras cost money)."""
+    # Last line of defence: never more than 50, and never 0 (which could mean "no limit").
+    max_places = max(1, min(max_places, usage.HARD_MAX_PER_SEARCH))
     return {
         'searchStringsArray': [product],
         'locationQuery': f'{city}, India',
@@ -67,13 +70,19 @@ def start_search(search):
         return
 
     try:
-        run = _client().actor(ACTOR_ID).start(
+        # No automatic retries: retrying a "start" could start, and charge, twice.
+        run = _client(max_retries=0).actor(ACTOR_ID).start(
             run_input=build_run_input(search.product, search.city, search.reserved_count),
             max_total_charge_usd=MAX_CHARGE_USD,
         )
     except Exception as exc:  # network error, bad token, no credit, ...
-        logger.exception('Could not start Apify run')
-        _fail(search, f'Could not start the Apify search: {exc}')
+        logger.error('Could not start Apify run: %s', safety.log_line(exc))
+        if safety.was_not_started(exc):
+            _fail(search, safety.explain(exc))
+        else:
+            # Apify may have started the run, so keep counting it.
+            _fail(search, safety.explain(exc) + ' The run may still have started: check '
+                  'Runs in Apify before searching again.', search.reserved_count)
         return
 
     search.apify_run_id = run.id
@@ -84,7 +93,10 @@ def start_search(search):
 # ---------------------------------------------------------------- checking
 
 def refresh_search(search):
-    """Check a running search on Apify. Saves the leads once it has finished."""
+    """Check a running search on Apify. Saves the leads once it has finished.
+
+    Returns a warning to show if Apify could not be checked just now.
+    """
     if search.status == Search.Status.PENDING:
         if timezone.now() - search.created_at > STUCK_PENDING:
             # Apify may have started it, so keep counting the reservation.
@@ -95,13 +107,15 @@ def refresh_search(search):
     if settings.TEST_MODE != search.is_test:
         # Never call Apify for a test search, and never fake a real one.
         return
+    if not settings.APIFY_TOKEN:
+        return 'APIFY_TOKEN is missing. Add it to your .env file and restart the app.'
 
     try:
         run = _client().run(search.apify_run_id).get()
     except Exception as exc:
-        # A temporary network hiccup should not fail the search; try again next time.
-        logger.warning('Could not check Apify run %s: %s', search.apify_run_id, exc)
-        return
+        # A temporary problem should not fail the search; try again next time.
+        logger.warning('Could not check Apify run: %s', safety.log_line(exc))
+        return safety.explain(exc)
 
     if run is None:
         # We cannot know what it cost, so keep counting the reservation.
@@ -112,6 +126,8 @@ def refresh_search(search):
         error = ''
     elif run.status in FAILED_STATUSES:
         error = f'The Apify run ended with status {run.status}.'
+        if run.status_message:
+            error += f' Apify said: {run.status_message}'
     else:
         return  # READY / RUNNING: still working, nothing to do yet.
 
@@ -119,8 +135,8 @@ def refresh_search(search):
     try:
         items = _client().dataset(run.default_dataset_id).list_items().items
     except Exception as exc:
-        logger.warning('Could not read Apify results: %s', exc)
-        return  # try again on the next check
+        logger.warning('Could not read Apify results: %s', safety.log_line(exc))
+        return safety.explain(exc)  # try again on the next check
     save_results(search, items, is_test=False, error=error)
 
 
@@ -153,11 +169,11 @@ def map_item(item):
         'name': _text(item, 'title'),
         'category': _text(item, 'categoryName'),
         'phone': _text(item, 'phone'),
-        'website': _text(item, 'website'),
+        'website': safety.web_url(_text(item, 'website')),
         'address': _text(item, 'address'),
         'city': _text(item, 'city'),
         'rating': _rating(item),
-        'maps_url': _text(item, 'url'),
+        'maps_url': safety.web_url(_text(item, 'url')),
         'permanently_closed': item.get('permanentlyClosed') is True,
     }
 

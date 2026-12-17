@@ -93,11 +93,12 @@ def search_progress(request, pk):
 def search_status(request, pk):
     """Small JSON answer for the 'Searching...' page."""
     search = get_object_or_404(visible_searches(), pk=pk)
-    services.refresh_search(search)
+    warning = services.refresh_search(search)
     search.refresh_from_db()
     return JsonResponse({
         'status': search.status,
         'error': search.error_message,
+        'warning': warning or '',
         'results_url': reverse('search_results', args=[search.pk]),
     })
 

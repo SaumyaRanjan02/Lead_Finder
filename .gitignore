@@ -8,8 +8,10 @@
 venv/
 .venv/
 
-# Database
-db.sqlite3
+# Database, backups and exported leads (they hold people's phone numbers)
+*.sqlite3
+backups/
+leads-*.csv
 
 # Python cache
 __pycache__/

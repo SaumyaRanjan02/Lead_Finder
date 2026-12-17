@@ -61,11 +61,11 @@ def write_csv(output, leads):
         # Phones always get the tab, so Excel never turns them into numbers.
         phone = '\t' + lead.phone if lead.phone else ''
         row = [
-            lead.name, lead.category, None, lead.website, lead.address, lead.city,
+            lead.name, lead.category, None, lead.safe_website, lead.address, lead.city,
             '' if lead.rating is None else str(lead.rating),
             lead.get_status_display(),
             'Yes' if lead.permanently_closed else '',
-            lead.maps_url,
+            lead.safe_maps_url,
         ]
         row = [phone if cell is None else safe_cell(cell) for cell in row]
         writer.writerow(row)

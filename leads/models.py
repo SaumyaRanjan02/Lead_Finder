@@ -1,5 +1,7 @@
 from django.db import models
 
+from .safety import web_url
+
 
 class Search(models.Model):
     """One search request, e.g. 'dentists' in 'Berlin'."""
@@ -63,3 +65,12 @@ class Lead(models.Model):
 
     def __str__(self):
         return self.name
+
+    # Use these for links on screen and in exports.
+    @property
+    def safe_website(self):
+        return web_url(self.website)
+
+    @property
+    def safe_maps_url(self):
+        return web_url(self.maps_url)

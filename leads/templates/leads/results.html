@@ -47,7 +47,7 @@
             {% if lead.permanently_closed %}<span class="closed">Closed</span>{% endif %}</span></td>
           <td data-label="Category">{{ lead.category }}</td>
           <td data-label="Phone" class="phone">{{ lead.phone }}</td>
-          <td data-label="Website">{% if lead.website %}<a href="{{ lead.website }}" target="_blank" rel="noopener">Website</a>{% endif %}</td>
+          <td data-label="Website">{% if lead.safe_website %}<a href="{{ lead.safe_website }}" target="_blank" rel="noopener">Website</a>{% endif %}</td>
           <td data-label="Address">{{ lead.address }}</td>
           <td data-label="City">{{ lead.city }}</td>
           <td data-label="Rating">{{ lead.rating|default_if_none:"" }}</td>
@@ -62,7 +62,7 @@
               <span class="muted saved-note" aria-live="polite"></span>
             </form>
           </td>
-          <td data-label="Map">{% if lead.maps_url %}<a href="{{ lead.maps_url }}" target="_blank" rel="noopener">Google Maps</a>{% endif %}</td>
+          <td data-label="Map">{% if lead.safe_maps_url %}<a href="{{ lead.safe_maps_url }}" target="_blank" rel="noopener">Google Maps</a>{% endif %}</td>
         </tr>
       {% endfor %}
     </table>
@@ -76,7 +76,7 @@
       </p>
     {% endif %}
   {% else %}
-    <p class="muted">{% if filtering %}No leads match these filters.{% else %}No leads to show for this search.{% endif %}</p>
+    <p class="muted">{% if filtering %}No leads match these filters.{% else %}No businesses were found. Try a broader product or a bigger nearby city.{% endif %}</p>
   {% endif %}
 
   <script>

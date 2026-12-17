@@ -13,6 +13,7 @@
   <div id="searching" {% if search.status == "failed" or paused %}hidden{% endif %}>
     <p><strong>Searching...</strong> This usually takes 1 to 3 minutes. You can leave this page open.</p>
     <p class="muted">Checking again every 5 seconds.</p>
+    <p class="error" id="warning" role="status"></p>
   </div>
 
   <div id="failed" {% if search.status != "failed" %}hidden{% endif %}>
@@ -28,6 +29,10 @@
   <script>
     var statusUrl = "{% url 'search_status' search.pk %}";
 
+    function showWarning(message) {
+      document.getElementById('warning').textContent = message ? message + ' Still trying...' : '';
+    }
+
     function check() {
       fetch(statusUrl, { headers: { 'Accept': 'application/json' } })
         .then(function (response) {
@@ -40,10 +45,14 @@
           } else if (data.status === 'failed') {
             window.location.reload();
           } else {
+            showWarning(data.warning);
             setTimeout(check, 5000);
           }
         })
-        .catch(function () { setTimeout(check, 5000); });
+        .catch(function () {
+          showWarning('Could not reach Lead Finder. Check that it is still running.');
+          setTimeout(check, 5000);
+        });
     }
 
     check();
