@@ -1,10 +1,12 @@
+import csv
+import io
 from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
 from . import services, usage
@@ -348,3 +350,94 @@ class RepeatSearchTests(LoggedInTestCase):
         running = self.earlier(reserved=50, status='running')
         with self.settings(TEST_MODE=True):
             self.assertContains(self.client.get(f'/search/{running.pk}/'), 'Paused.')
+
+
+@override_settings(TEST_MODE=False)
+class LeadTableTests(LoggedInTestCase):
+    def setUp(self):
+        super().setUp()
+        self.search = add_usage(results=3, product='dentist', city='Pune')
+        self.url = f'/search/{self.search.pk}/results/'
+        self.alpha = self.add('Alpha', phone='+91 98765 43210', city='Pune')
+        self.beta = self.add('Beta', website='https://beta.example', city='Mumbai',
+                             status='contacted', permanently_closed=True)
+        self.gamma = self.add('=cmd()', address='-1 Road', category='@x', city='Pune')
+
+    def add(self, name, **fields):
+        lead = Lead.objects.create(place_id=name, name=name, is_test=False, **fields)
+        self.search.leads.add(lead)
+        return lead
+
+    def names(self, query):
+        return [lead.name for lead in self.client.get(self.url + query).context['page']]
+
+    def export(self, query=''):
+        response = self.client.get(f'/search/{self.search.pk}/export/{query}')
+        text = response.content.decode('utf-8')
+        self.assertTrue(text.startswith('﻿'))
+        return response, list(csv.DictReader(io.StringIO(text[1:], newline='')))
+
+    def test_each_filter(self):
+        self.assertEqual(self.names('?city=Mumbai'), ['Beta'])
+        self.assertEqual(self.names('?status=contacted'), ['Beta'])
+        self.assertEqual(self.names('?has_phone=on'), ['Alpha'])
+        self.assertEqual(self.names('?has_website=on'), ['Beta'])
+        self.assertEqual(self.names('?q=alph'), ['Alpha'])
+        self.assertEqual(self.names('?q=beta.example&city=Pune'), [])
+        self.assertContains(self.client.get(self.url), 'class="closed">Closed<')
+
+    def test_25_per_page_and_filters_stay_on_the_next_page(self):
+        for i in range(27):
+            self.add(f'Clinic {i:02d}', city='Delhi')
+        response = self.client.get(self.url + '?city=Delhi')
+        self.assertEqual(len(response.context['page']), 25)
+        self.assertContains(response, '?city=Delhi&amp;page=2')
+        self.assertEqual(len(self.names('?city=Delhi&page=2')), 2)
+        self.assertEqual(len(self.export('?city=Delhi&page=2')[1]), 27)
+
+    def test_export_has_only_filtered_leads(self):
+        response, rows = self.export('?status=contacted')
+        self.assertIn('attachment; filename="leads-dentist-pune.csv"', response['Content-Disposition'])
+        self.assertEqual([r['Name'] for r in rows], ['Beta'])
+        self.assertEqual((rows[0]['Status'], rows[0]['Closed']), ('Contacted', 'Yes'))
+
+    def test_export_neutralises_formulas_and_keeps_phones_and_indian_text(self):
+        self.add('ଓଡ଼ିଶା क्लिनिक')
+        rows = {r['Name']: r for r in self.export()[1]}
+        risky = rows['\t=cmd()']
+        self.assertEqual((risky['Address'], risky['Category']), ('\t-1 Road', '\t@x'))
+        self.assertEqual(rows['Alpha']['Phone'], '\t+91 98765 43210')
+        self.assertIn('ଓଡ଼ିଶା क्लिनिक', rows)
+
+    def test_status_change_is_saved(self):
+        response = self.client.post(f'/lead/{self.alpha.pk}/status/', {'status': 'interested'},
+                                    headers={'X-Requested-With': 'fetch'})
+        self.assertEqual(response.json(), {'status': 'interested'})
+        self.alpha.refresh_from_db()
+        self.assertEqual(self.alpha.status, 'interested')
+
+    def test_status_without_javascript_never_redirects_off_site(self):
+        url = f'/lead/{self.alpha.pk}/status/'
+        response = self.client.post(url, {'status': 'new', 'next': self.url + '?page=1'})
+        self.assertEqual(response['Location'], self.url + '?page=1')
+        response = self.client.post(url, {'status': 'new', 'next': 'https://evil.example/'})
+        self.assertEqual(response['Location'], '/')
+
+    def test_status_rejects_bad_requests(self):
+        url = f'/lead/{self.alpha.pk}/status/'
+        self.assertEqual(self.client.post(url, {'status': 'nonsense'}).status_code, 400)
+        self.assertEqual(self.client.get(url).status_code, 405)
+        strict = Client(enforce_csrf_checks=True)
+        strict.login(username='tester', password='pass12345!')
+        self.assertEqual(strict.post(url, {'status': 'new'}).status_code, 403)
+        fake = Lead.objects.create(place_id='TEST-x', name='Fake', is_test=True)
+        self.assertEqual(self.client.post(f'/lead/{fake.pk}/status/', {'status': 'new'}).status_code, 404)
+
+    def test_table_pages_require_login(self):
+        self.client.logout()
+        for path in [self.url, f'/search/{self.search.pk}/export/']:
+            self.assertEqual(self.client.get(path).status_code, 302)
+        response = self.client.post(f'/lead/{self.alpha.pk}/status/', {'status': 'interested'})
+        self.assertEqual(response.status_code, 302)
+        self.alpha.refresh_from_db()
+        self.assertEqual(self.alpha.status, 'new')

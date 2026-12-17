@@ -5,23 +5,43 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Lead Finder{% endblock %}</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 0 auto; padding: 1rem 1.5rem; color: #222; }
-    header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; padding-bottom: .75rem; margin-bottom: 1.5rem; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 1200px; margin: 0 auto; padding: 1rem 1.5rem; color: #222; line-height: 1.45; }
+    header { display: flex; flex-wrap: wrap; gap: .5rem 1rem; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; padding-bottom: .75rem; margin-bottom: 1.5rem; }
     header a { color: inherit; text-decoration: none; font-weight: 600; }
-    .badge { background: #fff3cd; border: 1px solid #e0c36a; padding: .15rem .5rem; border-radius: 4px; font-size: .85rem; }
-    button { cursor: pointer; padding: .4rem .9rem; }
+    h1 { overflow-wrap: anywhere; }
+    button, select, input { font: inherit; }
+    button, .button { cursor: pointer; padding: .4rem .9rem; }
+    .button { display: inline-block; border: 1px solid #888; border-radius: 4px; text-decoration: none; color: inherit; background: #f6f6f6; }
     form p { margin: .6rem 0; }
     .error { color: #b00020; }
     .test-banner { background: #ffd83d; color: #3a2e00; font-weight: 700; text-align: center; padding: .6rem; border-radius: 6px; margin-bottom: 1rem; }
     label { display: block; font-weight: 600; margin-bottom: .2rem; }
-    input[type=text] { width: 100%; max-width: 420px; padding: .45rem; font-size: 1rem; box-sizing: border-box; }
+    input[type=text], input[type=password] { width: 100%; max-width: 420px; padding: .45rem; }
     button[disabled] { opacity: .6; cursor: wait; }
-    table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
     th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
     th { background: #f6f6f6; }
     .muted { color: #777; }
+    .phone { white-space: nowrap; }
     .notice { background: #e8f1fb; border: 1px solid #b6d0ee; padding: .5rem .75rem; border-radius: 6px; }
-    .closed { color: #b00020; font-size: .8rem; }
+    .closed { display: inline-block; color: #fff; background: #b00020; border-radius: 4px; padding: 0 .35rem; font-size: .75rem; font-weight: 600; }
+    .filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; background: #f9f9f9; border: 1px solid #eee; border-radius: 6px; padding: .75rem; margin-bottom: 1rem; }
+    .filters input[type=text], .filters select { padding: .35rem; }
+    .filters .check { font-weight: 400; padding-bottom: .35rem; }
+    .pages { display: flex; gap: 1rem; justify-content: center; margin: 1rem 0; }
+    /* On a phone each lead becomes its own card. */
+    @media (max-width: 760px) {
+      body { padding: .75rem; }
+      .filters > div, .filters input[type=text], .filters select { width: 100%; max-width: none; }
+      .leads, .leads tbody, .leads tr, .leads td { display: block; width: 100%; }
+      .leads .head { display: none; }
+      .leads tr { border: 1px solid #ddd; border-radius: 6px; margin-bottom: .75rem; padding: .25rem 0; }
+      .leads td { display: flex; gap: .75rem; border: 0; padding: .2rem .75rem; overflow-wrap: anywhere; }
+      .leads td::before { content: attr(data-label); flex: 0 0 5.5rem; color: #777; }
+      .leads td:empty { display: none; }
+    }
   </style>
 </head>
 <body>

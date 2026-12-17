@@ -7,28 +7,105 @@
   {% if search.status == "failed" %}
     <p class="error">{{ search.error_message }} These are the leads returned before it stopped.</p>
   {% endif %}
-  <p>{{ leads|length }} lead{{ leads|length|pluralize }} found. <a href="{% url 'home' %}">New search</a></p>
+  <p>{{ total }} lead{{ total|pluralize }} found.
+    {% if filtering %}<strong>{{ page.paginator.count }} match{{ page.paginator.count|pluralize:"es," }} your filters.</strong>{% endif %}
+    <a href="{% url 'home' %}">New search</a></p>
 
-  {% if leads %}
-    <table>
-      <tr><th>Name</th><th>Category</th><th>Phone</th><th>Website</th><th>Address</th><th>Rating</th><th>Status</th></tr>
-      {% for lead in leads %}
+  {% if total %}
+    <form method="get" class="filters">
+      <div><label for="q">Search text</label><input type="text" id="q" name="q" value="{{ filters.q }}"></div>
+      <div>
+        <label for="city">City</label>
+        <select id="city" name="city">
+          <option value="">All cities</option>
+          {% for city in cities %}<option {% if city == filters.city %}selected{% endif %}>{{ city }}</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="status">Status</label>
+        <select id="status" name="status">
+          <option value="">All statuses</option>
+          {% for value, label in statuses %}<option value="{{ value }}" {% if value == filters.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+      <label class="check"><input type="checkbox" name="has_phone" {% if filters.has_phone %}checked{% endif %}> Has phone</label>
+      <label class="check"><input type="checkbox" name="has_website" {% if filters.has_website %}checked{% endif %}> Has website</label>
+      <button type="submit">Apply filters</button>
+      {% if filtering %}<a href="{% url 'search_results' search.pk %}">Clear</a>{% endif %}
+      {% if page.paginator.count %}<a class="button" href="{% url 'export_csv' search.pk %}{% querystring page=None %}">Export CSV</a>{% endif %}
+    </form>
+    <p class="error" id="save-error" role="alert" hidden></p>
+  {% endif %}
+
+  {% if page.object_list %}
+    <div class="scroll">
+    <table class="leads">
+      <tr class="head"><th>Name</th><th>Category</th><th>Phone</th><th>Website</th><th>Address</th><th>City</th><th>Rating</th><th>Status</th><th>Map</th></tr>
+      {% for lead in page %}
         <tr>
-          <td>
-            {% if lead.maps_url %}<a href="{{ lead.maps_url }}" target="_blank" rel="noopener">{{ lead.name|default:"(no name)" }}</a>
-            {% else %}{{ lead.name|default:"(no name)" }}{% endif %}
-            {% if lead.permanently_closed %}<br><span class="closed">Permanently closed</span>{% endif %}
+          <td data-label="Name"><span>{{ lead.name|default:"(no name)" }}
+            {% if lead.permanently_closed %}<span class="closed">Closed</span>{% endif %}</span></td>
+          <td data-label="Category">{{ lead.category }}</td>
+          <td data-label="Phone" class="phone">{{ lead.phone }}</td>
+          <td data-label="Website">{% if lead.website %}<a href="{{ lead.website }}" target="_blank" rel="noopener">Website</a>{% endif %}</td>
+          <td data-label="Address">{{ lead.address }}</td>
+          <td data-label="City">{{ lead.city }}</td>
+          <td data-label="Rating">{{ lead.rating|default_if_none:"" }}</td>
+          <td data-label="Status">
+            <form method="post" action="{% url 'set_lead_status' lead.pk %}" class="status-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              <select name="status" aria-label="Status of {{ lead.name }}" data-saved="{{ lead.status }}">
+                {% for value, label in statuses %}<option value="{{ value }}" {% if value == lead.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+              </select>
+              <noscript><button type="submit">Save</button></noscript>
+              <span class="muted saved-note" aria-live="polite"></span>
+            </form>
           </td>
-          <td>{{ lead.category }}</td>
-          <td>{{ lead.phone }}</td>
-          <td>{% if lead.website %}<a href="{{ lead.website }}" target="_blank" rel="noopener">Website</a>{% endif %}</td>
-          <td>{{ lead.address }}</td>
-          <td>{{ lead.rating|default_if_none:"" }}</td>
-          <td>{{ lead.get_status_display }}</td>
+          <td data-label="Map">{% if lead.maps_url %}<a href="{{ lead.maps_url }}" target="_blank" rel="noopener">Google Maps</a>{% endif %}</td>
         </tr>
       {% endfor %}
     </table>
+    </div>
+
+    {% if page.paginator.num_pages > 1 %}
+      <p class="pages">
+        {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
+        <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
+      </p>
+    {% endif %}
   {% else %}
-    <p class="muted">No leads to show for this search.</p>
+    <p class="muted">{% if filtering %}No leads match these filters.{% else %}No leads to show for this search.{% endif %}</p>
   {% endif %}
+
+  <script>
+    // Save a status as soon as it is picked, without reloading the page.
+    document.querySelectorAll('.status-form select').forEach(function (select) {
+      select.addEventListener('change', function () {
+        var form = select.form;
+        var note = form.querySelector('.saved-note');
+        var error = document.getElementById('save-error');
+        note.textContent = 'Saving...';
+        error.hidden = true;
+        fetch(form.action, {
+          method: 'POST',
+          body: new FormData(form),
+          headers: { 'X-Requested-With': 'fetch' }
+        })
+          .then(function (response) {
+            if (!response.ok || response.redirected) { throw new Error(); }
+            select.dataset.saved = select.value;
+            note.textContent = 'Saved';
+          })
+          .catch(function () {
+            // Show the old value again, so the table never claims an unsaved change.
+            select.value = select.dataset.saved;
+            note.textContent = '';
+            error.textContent = 'The status was not saved. Reload the page and try again.';
+            error.hidden = false;
+          });
+      });
+    });
+  </script>
 {% endblock %}

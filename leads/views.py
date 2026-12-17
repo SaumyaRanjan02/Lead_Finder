@@ -1,14 +1,17 @@
 from django.conf import settings
 from django.contrib import messages
 from django.db.models import Count
-from django.http import JsonResponse
+from django.core.paginator import Paginator
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_GET
+from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils.text import slugify
+from django.views.decorators.http import require_GET, require_POST
 
-from . import services, usage
+from . import services, table, usage
 from .forms import SearchForm
-from .models import Search
+from .models import Lead, Search
 
 
 def visible_searches():
@@ -17,6 +20,20 @@ def visible_searches():
     if not settings.TEST_MODE:
         searches = searches.filter(is_test=False)
     return searches
+
+
+def visible_leads(leads):
+    """Test leads are never shown once TEST_MODE is off."""
+    if not settings.TEST_MODE:
+        leads = leads.filter(is_test=False)
+    return leads
+
+
+def has_results(search):
+    """Finished, or failed after some leads had already come back."""
+    if search.status == Search.Status.FAILED:
+        return search.leads.exists()
+    return search.status == Search.Status.DONE
 
 
 def home(request):
@@ -86,14 +103,55 @@ def search_status(request, pk):
 
 
 def search_results(request, pk):
-    """The leads found by one search."""
+    """The leads found by one search, with filters and pages."""
     search = get_object_or_404(visible_searches(), pk=pk)
-    partial = search.status == Search.Status.FAILED and search.leads.exists()
-    if search.status != Search.Status.DONE and not partial:
+    if not has_results(search):
         return redirect('search_progress', pk=search.pk)
 
-    leads = search.leads.all().order_by('name')
-    if not settings.TEST_MODE:
-        leads = leads.filter(is_test=False)
+    all_leads = visible_leads(search.leads.all())
+    filters = table.read_filters(request.GET)
+    leads = table.apply_filters(all_leads, filters).order_by('name', 'pk')
 
-    return render(request, 'leads/results.html', {'search': search, 'leads': leads})
+    return render(request, 'leads/results.html', {
+        'search': search,
+        'page': Paginator(leads, table.PER_PAGE).get_page(request.GET.get('page')),
+        'total': all_leads.count(),
+        'filters': filters,
+        'filtering': any(filters.values()),
+        'cities': all_leads.exclude(city='').values_list('city', flat=True)
+                           .order_by('city').distinct(),
+        'statuses': Lead.Status.choices,
+    })
+
+
+@require_GET
+def export_csv(request, pk):
+    """Download the filtered leads (all pages) as a CSV file."""
+    search = get_object_or_404(visible_searches(), pk=pk)
+    filters = table.read_filters(request.GET)
+    leads = table.apply_filters(visible_leads(search.leads.all()), filters)
+
+    name = slugify(f'{search.product} {search.city}') or f'search-{search.pk}'
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="leads-{name}.csv"'
+    table.write_csv(response, leads.order_by('name', 'pk'))
+    return response
+
+
+@require_POST
+def set_lead_status(request, pk):
+    """Save the status picked in the table's dropdown."""
+    lead = get_object_or_404(visible_leads(Lead.objects.all()), pk=pk)
+    status = request.POST.get('status')
+    if status not in Lead.Status.values:
+        return HttpResponseBadRequest('Unknown status.')
+    lead.status = status
+    lead.save(update_fields=['status'])
+
+    if request.headers.get('X-Requested-With') == 'fetch':
+        return JsonResponse({'status': lead.status})
+    # Without JavaScript the page reloads, so go back where we came from.
+    back = request.POST.get('next', '')
+    if not url_has_allowed_host_and_scheme(back, allowed_hosts={request.get_host()}):
+        back = reverse('home')
+    return redirect(back)

@@ -20,6 +20,7 @@
 
   {% if recent_searches %}
     <h2>Recent searches</h2>
+    <div class="scroll">
     <table>
       <tr><th>Product</th><th>City</th><th>Status</th><th>Leads</th><th>Date</th></tr>
       {% for s in recent_searches %}
@@ -35,6 +36,7 @@
         </tr>
       {% endfor %}
     </table>
+    </div>
   {% endif %}
 
   <script>
