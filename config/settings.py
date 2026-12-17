@@ -45,7 +45,7 @@ APIFY_TOKEN = os.getenv('APIFY_TOKEN', '')
 TEST_MODE = env_bool('TEST_MODE', True)
 
 # Apify credit protection.
-RESULTS_PER_SEARCH = 10  # first real search only; set back to 50 afterwards (never more than 50)
+RESULTS_PER_SEARCH = 10  # results asked for in one search, kept small to save credit (never more than 50)
 MONTHLY_LIMIT = 800  # results per calendar month, India time
 CACHE_DAYS = 30  # repeat searches within this many days reuse saved results
 

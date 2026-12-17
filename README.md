@@ -1,6 +1,6 @@
 # Lead Finder
 
-Type a product and a city, and get up to 50 businesses from Google Maps (India), collected through
+Type a product and a city, and get up to 10 businesses from Google Maps (India), collected through
 [Apify](https://apify.com). Built with Django and SQLite. It runs on your own computer.
 
 ## First-time setup (Mac)
@@ -45,13 +45,11 @@ no credit is used.
 
 1. In `.env`, set `APIFY_TOKEN` to your token from Apify (Settings, then API & Integrations) and set
    `TEST_MODE=False`. Never put the token anywhere else.
-2. In `config/settings.py`, set `RESULTS_PER_SEARCH = 10` for the first real search.
-3. Restart the app and search `premix manufacturer` in `Delhi`.
-4. Compare three leads with Google Maps, and check Billing in Apify (about $0.05).
-5. Set `RESULTS_PER_SEARCH = 50` again and restart.
+2. Restart the app and run one search.
+3. Compare three leads with Google Maps, and check Billing in Apify (about $0.05 for 10 leads).
 
-The same search within 30 days shows the saved results, so your first test search stays at 10 leads
-until then.
+A search asks for `RESULTS_PER_SEARCH` results (10, set in `config/settings.py`). The same search
+within 30 days shows the saved results.
 
 ## Credit protection
 
@@ -83,7 +81,7 @@ python manage.py test
 
 ## Before you rely on it
 
-- 50 is a maximum. A narrow product in a small city may return far fewer.
+- 10 is a maximum. A narrow product in a small city may return far fewer.
 - Scraping goes against Google's terms. Use the official Places API if you sell or share the app.
 - Some numbers are personal mobiles. Contact people only about relevant business, stop when asked,
   and check India's rules on promotional messages.
