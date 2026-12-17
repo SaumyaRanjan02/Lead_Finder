@@ -1,5 +1,8 @@
-# Secrets
+# Secrets (.env.example is the only env file that goes to GitHub)
 .env
+.env.*
+!.env.example
+.claude/settings.local.json
 
 # Virtual environments
 venv/
