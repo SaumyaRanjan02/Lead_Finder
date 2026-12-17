@@ -44,6 +44,11 @@ APIFY_TOKEN = os.getenv('APIFY_TOKEN', '')
 # TEST_MODE: when True, the app will not spend real Apify credits.
 TEST_MODE = env_bool('TEST_MODE', True)
 
+# Apify credit protection.
+RESULTS_PER_SEARCH = 50  # results asked for in one search (never more than 50)
+MONTHLY_LIMIT = 800  # results per calendar month, India time
+CACHE_DAYS = 30  # repeat searches within this many days reuse saved results
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
@@ -87,6 +92,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'leads.context_processors.test_mode',
+                'leads.context_processors.monthly_usage',
             ],
         },
     },
@@ -102,6 +108,9 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        # Lock the database as soon as a transaction starts, so two searches
+        # cannot both check the monthly limit at the same moment.
+        'OPTIONS': {'transaction_mode': 'IMMEDIATE', 'timeout': 20},
     }
 }
 
@@ -130,7 +139,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Kolkata'
 
 USE_I18N = True
 

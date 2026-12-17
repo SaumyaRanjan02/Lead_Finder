@@ -14,7 +14,7 @@ class SearchForm(forms.Form):
     )
 
     def clean_product(self):
-        return self.cleaned_data['product'].strip()
+        return ' '.join(self.cleaned_data['product'].split())
 
     def clean_city(self):
-        return self.cleaned_data['city'].strip()
+        return ' '.join(self.cleaned_data['city'].split())

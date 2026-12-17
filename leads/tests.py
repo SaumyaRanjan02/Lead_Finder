@@ -1,11 +1,13 @@
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
 
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
+from django.utils import timezone
 
-from . import services
+from . import services, usage
 from .models import Lead, Search
 
 
@@ -154,7 +156,8 @@ class RealModeTests(LoggedInTestCase):
         self.assertIsNone(blank.rating)
 
         search.refresh_from_db()
-        self.assertEqual(search.result_count, 2)  # the item without placeId is skipped
+        self.assertEqual(search.leads.count(), 2)  # the item without placeId is not saved
+        self.assertEqual(search.result_count, 3)  # but Apify still charged for it
 
     def test_existing_lead_is_updated_but_keeps_status(self):
         Lead.objects.create(place_id='ChIJ_real_1', name='Old name', status='contacted', is_test=False)
@@ -192,3 +195,156 @@ class RealModeTests(LoggedInTestCase):
         real_search = Search.objects.create(product='a', city='b', is_test=False, status='done')
         real_search.leads.add(test_lead)
         self.assertNotContains(self.client.get(f'/search/{real_search.pk}/results/'), 'Fake Biz')
+
+
+def add_usage(results=0, reserved=0, is_test=False, **fields):
+    """An earlier search that already counts against the month."""
+    fields.setdefault('status', 'done')
+    return Search.objects.create(
+        product=fields.pop('product', 'old'), city=fields.pop('city', 'town'),
+        result_count=results, reserved_count=reserved, is_test=is_test, **fields)
+
+
+@override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token')
+class MonthlyLimitTests(LoggedInTestCase):
+    def search(self, client, product='dentist', city='Pune'):
+        with mock.patch('leads.services.ApifyClient', return_value=client):
+            return self.client.post('/', {'product': product, 'city': city}, follow=True)
+
+    def poll(self, search, client):
+        with mock.patch('leads.services.ApifyClient', return_value=client):
+            return self.client.get(f'/search/{search.pk}/status/').json()
+
+    def asked_for(self, client):
+        call = client.actor.return_value.start.call_args
+        return call.kwargs['run_input']['maxCrawledPlacesPerSearch']
+
+    def test_reserves_50_then_counts_what_came_back_including_duplicates(self):
+        client = fake_apify(items=[apify_item(), apify_item(), apify_item(placeId=None)])
+        self.search(client)
+        search = Search.objects.get()
+        self.assertEqual((search.reserved_count, search.result_count), (50, 0))
+        self.assertEqual(usage.used_this_month(False), 50)
+
+        self.poll(search, client)
+        search.refresh_from_db()
+        self.assertEqual((search.reserved_count, search.result_count), (0, 3))
+        self.assertEqual(usage.used_this_month(False), 3)
+        self.assertEqual(search.leads.count(), 1)
+        home = self.client.get('/')
+        self.assertContains(home, 'Used 3 of 800 this month')
+        self.assertEqual(home.context['recent_searches'][0].lead_count, 1)
+
+    def test_only_requests_what_remains(self):
+        add_usage(results=780)
+        client = fake_apify()
+        response = self.search(client)
+        self.assertEqual(self.asked_for(client), 20)
+        self.assertContains(response, 'Only 20 results were left')
+        self.assertEqual(usage.used_this_month(False), 800)
+
+    def test_blocks_at_the_limit_and_says_when_it_resets(self):
+        add_usage(results=750)
+        add_usage(reserved=50, status='running', product='other')
+        client = fake_apify()
+        response = self.search(client)
+        client.actor.assert_not_called()
+        resets = usage.month_bounds()[1]
+        self.assertContains(response, f'resets on {resets.day} {resets:%B %Y}')
+        self.assertEqual(Search.objects.count(), 2)
+
+    @override_settings(RESULTS_PER_SEARCH=500)
+    def test_one_search_never_asks_for_more_than_50(self):
+        client = fake_apify()
+        self.search(client)
+        self.assertEqual(self.asked_for(client), 50)
+
+    def test_month_is_counted_in_india_time(self):
+        # 31 Dec 20:00 UTC is already 1 January in India.
+        now = datetime(2026, 12, 31, 20, 0, tzinfo=dt_timezone.utc)
+        old = add_usage(results=40)
+        new = add_usage(results=7)
+        Search.objects.filter(pk=old.pk).update(created_at=now - timedelta(hours=2))  # 31 Dec in India
+        Search.objects.filter(pk=new.pk).update(created_at=now - timedelta(hours=1))  # 1 Jan in India
+        with mock.patch('django.utils.timezone.now', return_value=now):
+            self.assertEqual(usage.used_this_month(False), 7)
+            self.assertEqual(usage.month_bounds()[1].strftime('%d %B %Y'), '01 February 2027')
+
+    def test_test_searches_are_not_in_the_real_count(self):
+        add_usage(results=800, is_test=True)
+        client = fake_apify()
+        self.search(client)
+        self.assertEqual(self.asked_for(client), 50)
+        self.assertEqual(usage.used_this_month(True), 800)
+
+    def test_failed_run_counts_and_keeps_returned_results(self):
+        client = fake_apify(run_status='FAILED', items=[apify_item()])
+        self.search(client)
+        search = Search.objects.get()
+        self.assertEqual(self.poll(search, client)['status'], 'failed')
+        self.assertEqual(usage.used_this_month(False), 1)
+        self.assertContains(self.client.get(f'/search/{search.pk}/results/'), 'Smile Dental')
+
+    def test_run_that_is_still_stopping_keeps_its_reservation(self):
+        client = fake_apify(run_status='ABORTING')
+        self.search(client)
+        self.assertEqual(self.poll(Search.objects.get(), client)['status'], 'running')
+        self.assertEqual(usage.used_this_month(False), 50)
+
+    def test_run_that_cannot_start_releases_the_reservation(self):
+        client = fake_apify()
+        client.actor.return_value.start.side_effect = RuntimeError('no network')
+        with self.assertLogs('leads.services', 'ERROR'):
+            self.search(client)
+        self.assertEqual(Search.objects.get().status, 'failed')
+        self.assertEqual(usage.used_this_month(False), 0)
+
+    def test_interrupted_start_is_failed_but_still_counted(self):
+        search = add_usage(reserved=50, status='pending')
+        Search.objects.filter(pk=search.pk).update(created_at=timezone.now() - timedelta(minutes=6))
+        self.assertEqual(self.poll(search, fake_apify())['status'], 'failed')
+        search.refresh_from_db()
+        self.assertEqual((search.reserved_count, search.result_count), (0, 50))
+
+
+@override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token')
+class RepeatSearchTests(LoggedInTestCase):
+    def search(self, product='Peanut Butter', city='Ahmedabad'):
+        self.apify = fake_apify()
+        with mock.patch('leads.services.ApifyClient', return_value=self.apify):
+            return self.client.post('/', {'product': product, 'city': city}, follow=True)
+
+    def earlier(self, **fields):
+        return add_usage(product='Peanut Butter', city='Ahmedabad', **fields)
+
+    def test_reuses_saved_results_ignoring_case_and_spaces(self):
+        saved = self.earlier(results=800)  # works even with no results left
+        response = self.search('  peanut    BUTTER ', 'ahmedabad ')
+        self.assertContains(response, 'Saved results, no credit used')
+        self.assertEqual(response.redirect_chain[-1][0], f'/search/{saved.pk}/results/')
+        self.apify.actor.assert_not_called()
+        self.assertEqual(Search.objects.count(), 1)
+
+    def test_searches_again_after_30_days(self):
+        saved = self.earlier(results=5)
+        Search.objects.filter(pk=saved.pk).update(created_at=timezone.now() - timedelta(days=31))
+        self.search()
+        self.apify.actor.assert_called_once()
+
+    def test_failed_and_test_searches_are_not_reused(self):
+        self.earlier(status='failed')
+        self.earlier(is_test=True)
+        self.search()
+        self.apify.actor.assert_called_once()
+
+    def test_second_click_does_not_start_a_second_run(self):
+        running = self.earlier(reserved=50, status='running')
+        response = self.search()
+        self.apify.actor.assert_not_called()
+        self.assertContains(response, 'already running')
+        self.assertEqual(response.redirect_chain[-1][0], f'/search/{running.pk}/')
+
+    def test_real_search_is_paused_in_test_mode(self):
+        running = self.earlier(reserved=50, status='running')
+        with self.settings(TEST_MODE=True):
+            self.assertContains(self.client.get(f'/search/{running.pk}/'), 'Paused.')

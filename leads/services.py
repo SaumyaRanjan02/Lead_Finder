@@ -6,48 +6,58 @@ Flow:
 """
 
 import logging
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from apify_client import ApifyClient
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 
 from .models import Lead, Search
 
 logger = logging.getLogger(__name__)
 
 ACTOR_ID = 'compass/google-maps-extractor'
-MAX_PLACES = 50
 MAX_CHARGE_USD = Decimal('0.30')  # Safety cap: Apify stops the run at this cost.
 
 # Apify run statuses that mean "finished, but not successfully".
-FAILED_STATUSES = {'FAILED', 'ABORTED', 'TIMED-OUT', 'ABORTING', 'TIMING-OUT'}
+# ABORTING and TIMING-OUT are left out: the run is still adding results then.
+FAILED_STATUSES = {'FAILED', 'ABORTED', 'TIMED-OUT'}
+
+# A search still "pending" after this long was interrupted while starting.
+STUCK_PENDING = timedelta(minutes=5)
+
+FINISHED = {Search.Status.DONE, Search.Status.FAILED}
 
 
 def _client():
     return ApifyClient(settings.APIFY_TOKEN)
 
 
-def build_run_input(product, city):
+def build_run_input(product, city, max_places):
     """The exact input sent to the Actor. No other options on purpose (extras cost money)."""
     return {
         'searchStringsArray': [product],
         'locationQuery': f'{city}, India',
-        'maxCrawledPlacesPerSearch': MAX_PLACES,
+        'maxCrawledPlacesPerSearch': max_places,
         'language': 'en',
     }
 
 
-def _fail(search, message):
+def _fail(search, message, counted=0):
+    """Mark a search failed. 'counted' is what still counts against the month."""
     search.status = Search.Status.FAILED
     search.error_message = message
-    search.save(update_fields=['status', 'error_message'])
+    search.reserved_count = 0
+    search.result_count = counted
+    search.save(update_fields=['status', 'error_message', 'reserved_count', 'result_count'])
 
 
 # ---------------------------------------------------------------- starting
 
 def start_search(search):
-    """Start a search. In TEST_MODE it finishes immediately with fake data."""
+    """Start a reserved search. In TEST_MODE it finishes immediately with fake data."""
     if settings.TEST_MODE:
         _run_fake_search(search)
         return
@@ -58,7 +68,7 @@ def start_search(search):
 
     try:
         run = _client().actor(ACTOR_ID).start(
-            run_input=build_run_input(search.product, search.city),
+            run_input=build_run_input(search.product, search.city, search.reserved_count),
             max_total_charge_usd=MAX_CHARGE_USD,
         )
     except Exception as exc:  # network error, bad token, no credit, ...
@@ -75,6 +85,11 @@ def start_search(search):
 
 def refresh_search(search):
     """Check a running search on Apify. Saves the leads once it has finished."""
+    if search.status == Search.Status.PENDING:
+        if timezone.now() - search.created_at > STUCK_PENDING:
+            # Apify may have started it, so keep counting the reservation.
+            _fail(search, 'This search was interrupted while starting.', search.reserved_count)
+        return
     if search.status != Search.Status.RUNNING:
         return
     if settings.TEST_MODE != search.is_test:
@@ -89,19 +104,24 @@ def refresh_search(search):
         return
 
     if run is None:
-        _fail(search, 'Apify could not find this run.')
+        # We cannot know what it cost, so keep counting the reservation.
+        _fail(search, 'Apify could not find this run.', search.reserved_count)
         return
 
     if run.status == 'SUCCEEDED':
-        try:
-            items = _client().dataset(run.default_dataset_id).list_items().items
-        except Exception as exc:
-            logger.warning('Could not read Apify results: %s', exc)
-            return  # try again on the next check
-        save_results(search, items, is_test=False)
+        error = ''
     elif run.status in FAILED_STATUSES:
-        _fail(search, f'The Apify run ended with status {run.status}.')
-    # READY / RUNNING: still working, nothing to do yet.
+        error = f'The Apify run ended with status {run.status}.'
+    else:
+        return  # READY / RUNNING: still working, nothing to do yet.
+
+    # A failed run can still have returned (and charged for) some results.
+    try:
+        items = _client().dataset(run.default_dataset_id).list_items().items
+    except Exception as exc:
+        logger.warning('Could not read Apify results: %s', exc)
+        return  # try again on the next check
+    save_results(search, items, is_test=False, error=error)
 
 
 # ---------------------------------------------------------------- saving
@@ -143,14 +163,16 @@ def map_item(item):
 
 
 @transaction.atomic
-def save_results(search, items, is_test):
+def save_results(search, items, is_test, error=''):
     """Create or update leads and link them to the search.
 
     If a place_id already exists, its details are updated but the status you
-    chose (New / Contacted / ...) is kept.
+    chose (New / Contacted / ...) is kept. The reservation is replaced by the
+    number of results returned, duplicates included, because Apify charges for
+    them. Pass 'error' if the run failed after returning these results.
     """
     search = Search.objects.select_for_update().get(pk=search.pk)
-    if search.status == Search.Status.DONE:
+    if search.status in FINISHED:
         return  # already saved by an earlier check
 
     leads = []
@@ -165,10 +187,11 @@ def save_results(search, items, is_test):
         leads.append(lead)
 
     search.leads.add(*leads)
-    search.result_count = len(leads)
-    search.status = Search.Status.DONE
-    search.error_message = ''
-    search.save(update_fields=['result_count', 'status', 'error_message'])
+    search.reserved_count = 0
+    search.result_count = len(items)
+    search.status = Search.Status.FAILED if error else Search.Status.DONE
+    search.error_message = error
+    search.save(update_fields=['reserved_count', 'result_count', 'status', 'error_message'])
 
 
 # ---------------------------------------------------------------- test mode
@@ -199,4 +222,5 @@ def fake_items(product, city):
 
 
 def _run_fake_search(search):
-    save_results(search, fake_items(search.product, search.city), is_test=True)
+    items = fake_items(search.product, search.city)[:search.reserved_count]
+    save_results(search, items, is_test=True)

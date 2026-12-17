@@ -4,6 +4,9 @@
 
 {% block content %}
   <h1>{{ search.product }} in {{ search.city }}</h1>
+  {% if search.status == "failed" %}
+    <p class="error">{{ search.error_message }} These are the leads returned before it stopped.</p>
+  {% endif %}
   <p>{{ leads|length }} lead{{ leads|length|pluralize }} found. <a href="{% url 'home' %}">New search</a></p>
 
   {% if leads %}

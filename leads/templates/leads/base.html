@@ -20,12 +20,16 @@
     th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #eee; vertical-align: top; }
     th { background: #f6f6f6; }
     .muted { color: #777; }
+    .notice { background: #e8f1fb; border: 1px solid #b6d0ee; padding: .5rem .75rem; border-radius: 6px; }
     .closed { color: #b00020; font-size: .8rem; }
   </style>
 </head>
 <body>
   <header>
     <a href="{% url 'home' %}">Lead Finder</a>
+    {% if user.is_authenticated %}
+      <span class="muted">Used {{ used_this_month }} of {{ monthly_limit }} this month{% if test_mode %} (test){% endif %}</span>
+    {% endif %}
     {% if user.is_authenticated %}
       <form method="post" action="{% url 'logout' %}">
         {% csrf_token %}
@@ -37,6 +41,9 @@
   {% if test_mode %}
     <div class="test-banner">TEST MODE: fake data only. Apify is not called and no credits are used.</div>
   {% endif %}
+  {% for message in messages %}
+    <p class="notice">{{ message }}</p>
+  {% endfor %}
   {% block content %}{% endblock %}
 </body>
 </html>
