@@ -6,7 +6,7 @@ from django.db.models import Q
 
 from .models import Lead
 
-PER_PAGE = 25
+PER_PAGE = 10
 SEARCHED_FIELDS = ['name', 'category', 'phone', 'website', 'address', 'city']
 CSV_HEADINGS = [
     'Name', 'Category', 'Phone', 'Website', 'Address', 'City', 'Rating',

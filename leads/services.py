@@ -219,12 +219,14 @@ FAKE_NAMES = [
 
 
 def fake_items(product, city):
-    """12 made-up businesses in the same shape Apify returns."""
+    """50 made-up businesses in the same shape Apify returns."""
     items = []
-    for i, prefix in enumerate(FAKE_NAMES, start=1):
+    for i in range(1, 51):
+        prefix = FAKE_NAMES[(i - 1) % len(FAKE_NAMES)]
+        branch = '' if i <= len(FAKE_NAMES) else f' {(i - 1) // len(FAKE_NAMES) + 1}'
         items.append({
             'placeId': f'TEST-{product}-{city}-{i}'.lower().replace(' ', '-'),
-            'title': f'{prefix} {product.title()} (TEST)',
+            'title': f'{prefix} {product.title()}{branch} (TEST)',
             'categoryName': product.title(),
             'phone': f'+91 90000 000{i:02d}',
             'website': f'https://example.com/test-{i}',

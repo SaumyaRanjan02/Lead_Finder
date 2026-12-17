@@ -1,6 +1,5 @@
 from django.conf import settings
 from django.contrib import messages
-from django.db.models import Count
 from django.core.paginator import Paginator
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -56,10 +55,12 @@ def home(request):
     else:
         form = SearchForm()
 
-    recent = visible_searches().annotate(lead_count=Count('leads')).order_by('-created_at')
+    recent = list(visible_searches().filter(more_of__isnull=True).order_by('-created_at')[:10])
+    for search in recent:
+        search.lead_count = visible_leads(usage.leads_of(search)).count()
     return render(request, 'leads/search.html', {
         'form': form,
-        'recent_searches': recent[:10],
+        'recent_searches': recent,
     })
 
 
@@ -79,11 +80,45 @@ def _after_reserving(request, search, is_new):
     return redirect('search_progress', pk=search.pk)
 
 
+def results_url(search):
+    """Where to go once a search has finished.
+
+    A "Next" search adds to the first one, so go there, to the first new lead.
+    """
+    if search.more_of_id is None:
+        return reverse('search_results', args=[search.pk])
+    first = visible_leads(usage.leads_of(search.more_of)).filter(is_first=True).count()
+    url = reverse('search_results', args=[search.more_of_id])
+    return f'{url}?page={first // table.PER_PAGE + 1}'
+
+
+@require_POST
+def get_more(request, pk):
+    """The "Next" button on the last page: fetch up to 50, only when asked."""
+    search = get_object_or_404(visible_searches(), pk=pk, more_of__isnull=True)
+    bigger = usage.current_more(search)
+    if bigger is None:
+        if not usage.can_get_more(search):
+            return redirect('search_results', pk=search.pk)
+        try:
+            bigger, is_new = usage.reserve_more(search)
+        except usage.LimitReached:
+            resets = usage.month_bounds()[1]
+            messages.error(request, (
+                'Not enough of this month\'s limit is left to find new leads. '
+                f'It resets on {resets.day} {resets:%B %Y}.'
+            ))
+            return redirect('search_results', pk=search.pk)
+        if is_new:
+            services.start_search(bigger)
+    return redirect('search_progress', pk=bigger.pk)
+
+
 def search_progress(request, pk):
     """Shows 'Searching...' and checks the status every 5 seconds."""
     search = get_object_or_404(visible_searches(), pk=pk)
     if search.status == Search.Status.DONE:
-        return redirect('search_results', pk=search.pk)
+        return redirect(results_url(search))
     paused = (search.status != Search.Status.FAILED
               and search.is_test != settings.TEST_MODE)
     return render(request, 'leads/progress.html', {'search': search, 'paused': paused})
@@ -99,24 +134,32 @@ def search_status(request, pk):
         'status': search.status,
         'error': search.error_message,
         'warning': warning or '',
-        'results_url': reverse('search_results', args=[search.pk]),
+        'results_url': results_url(search),
     })
 
 
 def search_results(request, pk):
     """The leads found by one search, with filters and pages."""
     search = get_object_or_404(visible_searches(), pk=pk)
+    if search.more_of_id:
+        return redirect('search_results', pk=search.more_of_id)
     if not has_results(search):
         return redirect('search_progress', pk=search.pk)
 
-    all_leads = visible_leads(search.leads.all())
+    all_leads = visible_leads(usage.leads_of(search))
     filters = table.read_filters(request.GET)
-    leads = table.apply_filters(all_leads, filters).order_by('name', 'pk')
+    leads = table.apply_filters(all_leads, filters)
+    bigger = usage.current_more(search)
+    more_cost = usage.more_amount() * settings.PRICE_PER_RESULT_USD
 
     return render(request, 'leads/results.html', {
         'search': search,
         'page': Paginator(leads, table.PER_PAGE).get_page(request.GET.get('page')),
         'total': all_leads.count(),
+        'can_get_more': usage.can_get_more(search),
+        'more_running': bigger if bigger and bigger.status != Search.Status.DONE else None,
+        'more_amount': usage.more_amount(),
+        'more_cost': f'{more_cost:.2f}',
         'filters': filters,
         'filtering': any(filters.values()),
         'cities': all_leads.exclude(city='').values_list('city', flat=True)
@@ -130,12 +173,12 @@ def export_csv(request, pk):
     """Download the filtered leads (all pages) as a CSV file."""
     search = get_object_or_404(visible_searches(), pk=pk)
     filters = table.read_filters(request.GET)
-    leads = table.apply_filters(visible_leads(search.leads.all()), filters)
+    leads = table.apply_filters(visible_leads(usage.leads_of(search)), filters)
 
     name = slugify(f'{search.product} {search.city}') or f'search-{search.pk}'
     response = HttpResponse(content_type='text/csv; charset=utf-8')
     response['Content-Disposition'] = f'attachment; filename="leads-{name}.csv"'
-    table.write_csv(response, leads.order_by('name', 'pk'))
+    table.write_csv(response, leads)
     return response
 
 

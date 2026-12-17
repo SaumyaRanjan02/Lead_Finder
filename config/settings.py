@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -46,6 +47,8 @@ TEST_MODE = env_bool('TEST_MODE', True)
 
 # Apify credit protection.
 RESULTS_PER_SEARCH = 10  # results asked for in one search, kept small to save credit (never more than 50)
+RESULTS_FOR_MORE = 50  # results asked for when 'Next' is first pressed (never more than 50)
+PRICE_PER_RESULT_USD = Decimal('0.005')  # Apify free plan; only used to show the cost
 MONTHLY_LIMIT = 800  # results per calendar month, India time
 CACHE_DAYS = 30  # repeat searches within this many days reuse saved results
 

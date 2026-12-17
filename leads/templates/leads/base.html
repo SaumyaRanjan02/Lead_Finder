@@ -30,7 +30,8 @@
     .filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; background: #f9f9f9; border: 1px solid #eee; border-radius: 6px; padding: .75rem; margin-bottom: 1rem; }
     .filters input[type=text], .filters select { padding: .35rem; }
     .filters .check { font-weight: 400; padding-bottom: .35rem; }
-    .pages { display: flex; gap: 1rem; justify-content: center; margin: 1rem 0; }
+    .pages { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: center; align-items: center; margin: 1rem 0; text-align: center; }
+    .pages form { margin: 0; }
     /* On a phone each lead becomes its own card. */
     @media (max-width: 760px) {
       body { padding: .75rem; }

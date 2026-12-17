@@ -64,20 +64,20 @@ class LoggedInTestCase(TestCase):
 @override_settings(RESULTS_PER_SEARCH=50)
 class TestModeTests(LoggedInTestCase):
     @mock.patch('leads.services.ApifyClient')
-    def test_search_creates_12_fake_leads_without_calling_apify(self, apify):
+    def test_search_creates_fake_leads_without_calling_apify(self, apify):
         response = self.client.post('/', {'product': 'dentist', 'city': 'Pune'})
         search = Search.objects.get()
         self.assertRedirects(response, f'/search/{search.pk}/', target_status_code=302)
         apify.assert_not_called()
         self.assertEqual(search.status, 'done')
         self.assertTrue(search.is_test)
-        self.assertEqual(search.result_count, 12)
-        self.assertEqual(search.leads.filter(is_test=True).count(), 12)
+        self.assertEqual(search.result_count, 50)
+        self.assertEqual(search.leads.filter(is_test=True).count(), 50)
 
     def test_results_page_shows_banner(self):
         self.client.post('/', {'product': 'dentist', 'city': 'Pune'})
         search = Search.objects.get()
-        response = self.client.get(f'/search/{search.pk}/results/')
+        response = self.client.get(f'/search/{search.pk}/results/?q=Sunrise')
         self.assertContains(response, 'TEST MODE')
         self.assertContains(response, 'Sunrise Dentist (TEST)')
 
@@ -394,13 +394,13 @@ class LeadTableTests(LoggedInTestCase):
         self.assertEqual(self.names('?q=beta.example&city=Pune'), [])
         self.assertContains(self.client.get(self.url), 'class="closed">Closed<')
 
-    def test_25_per_page_and_filters_stay_on_the_next_page(self):
+    def test_10_per_page_and_filters_stay_on_the_next_page(self):
         for i in range(27):
             self.add(f'Clinic {i:02d}', city='Delhi')
         response = self.client.get(self.url + '?city=Delhi')
-        self.assertEqual(len(response.context['page']), 25)
+        self.assertEqual(len(response.context['page']), 10)
         self.assertContains(response, '?city=Delhi&amp;page=2')
-        self.assertEqual(len(self.names('?city=Delhi&page=2')), 2)
+        self.assertEqual(len(self.names('?city=Delhi&page=3')), 7)
         self.assertEqual(len(self.export('?city=Delhi&page=2')[1]), 27)
 
     def test_export_has_only_filtered_leads(self):
@@ -561,3 +561,102 @@ class AccessTests(TestCase):
         for template in (settings.BASE_DIR / 'leads' / 'templates').rglob('*.html'):
             html = template.read_text()
             self.assertEqual(html.count('method="post"'), html.count('{% csrf_token %}'), template.name)
+
+
+def places(count):
+    return [apify_item(placeId=f'P{i}', title=f'Shop {i:02d}') for i in range(count)]
+
+
+@override_settings(TEST_MODE=False, APIFY_TOKEN='dummy-token',
+                   RESULTS_PER_SEARCH=10, RESULTS_FOR_MORE=50)
+class NextButtonTests(LoggedInTestCase):
+    def run_search(self, url, data, items):
+        """Press a button that searches, then let the run finish."""
+        client = fake_apify(items=items)
+        with mock.patch('leads.services.ApifyClient', return_value=client):
+            self.client.post(url, data)
+            search = Search.objects.order_by('-pk').first()
+            status = self.client.get(f'/search/{search.pk}/status/').json()
+        return search, status, client
+
+    def first(self, items=None):
+        search, _, _ = self.run_search(
+            '/', {'product': 'dentist', 'city': 'Pune'}, places(10) if items is None else items)
+        return search
+
+    def press_next(self, search, items):
+        return self.run_search(f'/search/{search.pk}/more/', {}, items)
+
+    def results(self, search, query=''):
+        return self.client.get(f'/search/{search.pk}/results/{query}')
+
+    def test_nothing_extra_is_fetched_until_next_is_pressed(self):
+        search = self.first()
+        response = self.results(search)
+        self.assertContains(response, 'Next (uses credit: about $0.25)')
+        self.assertEqual(Search.objects.count(), 1)
+        self.assertEqual(usage.used_this_month(False), 10)
+
+    def test_next_asks_for_50_once_and_shows_only_new_leads_on_page_2(self):
+        search = self.first()
+        # Names that sort before the first 10, so ordering by name alone would fail.
+        extra = [apify_item(placeId=f'N{i}', title=f'Aaa {i:02d}') for i in range(40)]
+        bigger, status, client = self.press_next(search, places(10) + extra)
+        run_input = client.actor.return_value.start.call_args.kwargs['run_input']
+        self.assertEqual(run_input['maxCrawledPlacesPerSearch'], 50)
+        self.assertEqual(status['results_url'], f'/search/{search.pk}/results/?page=2')
+        self.assertEqual(bigger.more_of, search)
+        self.assertEqual(usage.used_this_month(False), 60)
+
+        page1 = [lead.name for lead in self.results(search).context['page']]
+        self.assertEqual(page1, [f'Shop {i:02d}' for i in range(10)])
+        response = self.results(search, '?page=2')
+        self.assertEqual(response.context['total'], 50)
+        self.assertTrue(all(lead.name.startswith('Aaa') for lead in response.context['page']))
+        self.assertNotContains(self.results(search, '?page=5'), 'uses credit')
+
+        export = self.client.get(f'/search/{search.pk}/export/').content.decode()
+        self.assertEqual(export.count('dentist') + export.count('Dentist'), 50)
+        recent = self.client.get('/').context['recent_searches']
+        self.assertEqual([(s.pk, s.lead_count) for s in recent], [(search.pk, 50)])
+        self.assertRedirects(self.results(bigger), f'/search/{search.pk}/results/')
+
+    def test_pressing_next_again_or_repeating_the_search_costs_nothing(self):
+        search = self.first()
+        self.press_next(search, places(30))
+        with mock.patch('leads.services.ApifyClient') as apify:
+            self.client.post(f'/search/{search.pk}/more/')
+            response = self.client.post('/', {'product': 'dentist', 'city': 'Pune'}, follow=True)
+        apify.assert_not_called()
+        self.assertEqual(response.context['search'], search)
+        self.assertEqual(response.context['total'], 30)
+
+    def test_no_next_when_the_first_search_found_fewer_than_asked(self):
+        search = self.first(places(7))
+        self.assertNotContains(self.results(search), 'uses credit')
+        with mock.patch('leads.services.ApifyClient') as apify:
+            self.client.post(f'/search/{search.pk}/more/')
+        apify.assert_not_called()
+
+    def test_next_is_refused_when_the_limit_cannot_bring_anything_new(self):
+        search = self.first()
+        add_usage(results=780)  # 10 left, and the 10 we have would use them all
+        with mock.patch('leads.services.ApifyClient') as apify:
+            response = self.client.post(f'/search/{search.pk}/more/', follow=True)
+        apify.assert_not_called()
+        self.assertContains(response, 'resets on')
+
+    def test_failed_next_keeps_the_first_leads_and_can_be_retried(self):
+        search = self.first()
+        client = fake_apify()
+        client.actor.return_value.start.side_effect = api_error(401)
+        with mock.patch('leads.services.ApifyClient', return_value=client):
+            with self.assertLogs('leads.services', 'ERROR'):
+                response = self.client.post(f'/search/{search.pk}/more/', follow=True)
+        self.assertContains(response, 'Back to the leads you already have')
+        self.assertContains(self.results(search), 'uses credit')
+        self.assertEqual(usage.used_this_month(False), 10)
+
+    def test_next_only_works_by_post(self):
+        search = self.first()
+        self.assertEqual(self.client.get(f'/search/{search.pk}/more/').status_code, 405)

@@ -68,18 +68,36 @@
     </table>
     </div>
 
-    {% if page.paginator.num_pages > 1 %}
-      <p class="pages">
-        {% if page.has_previous %}<a href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
-        <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-        {% if page.has_next %}<a href="{% querystring page=page.next_page_number %}">Next</a>{% endif %}
-      </p>
+    <div class="pages">
+      {% if page.has_previous %}<a class="button" href="{% querystring page=page.previous_page_number %}">Previous</a>{% endif %}
+      <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+      {% if page.has_next %}
+        <a class="button" href="{% querystring page=page.next_page_number %}">Next</a>
+      {% elif not filtering and can_get_more %}
+        <form method="post" action="{% url 'get_more' search.pk %}" id="more-form">
+          {% csrf_token %}
+          <button type="submit">Next (uses credit: about ${{ more_cost }})</button>
+        </form>
+      {% elif more_running %}
+        <a class="button" href="{% url 'search_progress' more_running.pk %}">Next (still searching)</a>
+      {% endif %}
+    </div>
+    {% if not filtering and can_get_more and not page.has_next %}
+      <p class="muted pages">Next searches once for up to {{ more_amount }} businesses, including the ones above. After that, paging is free.</p>
     {% endif %}
   {% else %}
     <p class="muted">{% if filtering %}No leads match these filters.{% else %}No businesses were found. Try a broader product or a bigger nearby city.{% endif %}</p>
   {% endif %}
 
   <script>
+    // One click only, so the bigger search is never started twice.
+    var moreForm = document.getElementById('more-form');
+    if (moreForm) {
+      moreForm.addEventListener('submit', function () {
+        moreForm.querySelector('button').disabled = true;
+      });
+    }
+
     // Save a status as soon as it is picked, without reloading the page.
     document.querySelectorAll('.status-form select').forEach(function (select) {
       select.addEventListener('change', function () {

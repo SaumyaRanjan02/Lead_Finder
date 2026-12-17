@@ -20,6 +20,11 @@ class Search(models.Model):
     is_test = models.BooleanField(default=True)
     apify_run_id = models.CharField(max_length=100, blank=True)
     reserved_count = models.PositiveIntegerField(default=0)
+    requested_count = models.PositiveIntegerField(default=0)  # how many were asked for
+    # Set on the bigger search started by "Next": the search it adds results to.
+    more_of = models.ForeignKey(
+        'self', on_delete=models.SET_NULL, null=True, blank=True, related_name='more'
+    )
     result_count = models.PositiveIntegerField(default=0)
     error_message = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

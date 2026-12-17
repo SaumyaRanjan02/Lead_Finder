@@ -20,6 +20,7 @@
     <p class="error"><strong>The search failed.</strong></p>
     <p class="error">{{ search.error_message }}</p>
     {% if search.leads.exists %}<p><a href="{% url 'search_results' search.pk %}">See the leads returned before it stopped</a></p>{% endif %}
+    {% if search.more_of_id %}<p><a href="{% url 'search_results' search.more_of_id %}">Back to the leads you already have</a></p>{% endif %}
     <p><a href="{% url 'home' %}">Back to search</a></p>
   </div>
 
